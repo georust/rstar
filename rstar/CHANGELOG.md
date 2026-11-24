@@ -3,6 +3,9 @@
 ## Changed
 - The iterators returned by `iter`, `iter_mut`, `into_iter` and the `locate_*` methods visit the nodes of a tree in a different order, so `locate_at_point` and `locate_at_point_mut` may return another one of several elements that contain the point.
 
+## Added
+- `RTree::root_mut` and `ParentNode::children_mut` provide mutable access to the internal structure of a tree, e.g. to sort the children of each node, which `iter`, `iter_mut` and the `locate_*` methods visit in order. Breaking the invariants of the tree through them is a logic error ([#276](https://github.com/georust/rstar/issues/276)).
+
 # 0.14.0
 
 ## Changed
