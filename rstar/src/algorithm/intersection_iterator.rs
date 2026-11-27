@@ -1,3 +1,6 @@
+use core::iter::FusedIterator;
+use core::mem::take;
+
 use crate::node::ParentNode;
 use crate::Envelope;
 use crate::RTreeNode;
@@ -6,7 +9,6 @@ use crate::RTreeObject;
 
 #[cfg(not(test))]
 use alloc::vec::Vec;
-use core::mem::take;
 
 #[cfg(doc)]
 use crate::RTree;
@@ -27,7 +29,7 @@ where
     U: RTreeObject<Envelope = T::Envelope>,
 {
     pub(crate) fn new(root1: &'a ParentNode<T>, root2: &'a ParentNode<U>) -> Self {
-        let mut intersections = IntersectionIterator {
+        let mut intersections = Self {
             todo_list: Vec::new(),
             candidates: Vec::new(),
         };
@@ -101,6 +103,13 @@ where
         }
         None
     }
+}
+
+impl<T, U> FusedIterator for IntersectionIterator<'_, T, U>
+where
+    T: RTreeObject,
+    U: RTreeObject<Envelope = T::Envelope>,
+{
 }
 
 #[cfg(test)]

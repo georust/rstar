@@ -1,3 +1,7 @@
+use core::cmp::Ordering;
+use core::iter::FusedIterator;
+use core::mem::replace;
+
 use crate::point::{min_inline, RTreeNum};
 use crate::{
     node::{ParentNode, RTreeNode},
@@ -11,7 +15,7 @@ use crate::RTree;
 use alloc::collections::BinaryHeap;
 #[cfg(not(test))]
 use alloc::{vec, vec::Vec};
-use core::mem::replace;
+
 use heapless::binary_heap as static_heap;
 use num_traits::Bounded;
 
@@ -38,7 +42,7 @@ impl<T> PartialOrd for RTreeNodeDistanceWrapper<'_, T>
 where
     T: PointDistance,
 {
-    fn partial_cmp(&self, other: &Self) -> Option<::core::cmp::Ordering> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
@@ -49,7 +53,7 @@ impl<T> Ord for RTreeNodeDistanceWrapper<'_, T>
 where
     T: PointDistance,
 {
-    fn cmp(&self, other: &Self) -> ::core::cmp::Ordering {
+    fn cmp(&self, other: &Self) -> Ordering {
         // Inverse comparison creates a min heap
         other.distance.ord().cmp(&self.distance.ord())
     }
@@ -63,7 +67,7 @@ where
         root: &'a ParentNode<T>,
         query_point: <T::Envelope as Envelope>::Point,
     ) -> Self {
-        let mut result = NearestNeighborDistance2Iterator {
+        let mut result = Self {
             nodes: SmallHeap::new(),
             query_point,
         };
@@ -72,11 +76,11 @@ where
     }
 
     fn extend_heap(&mut self, children: &'a [RTreeNode<T>]) {
-        let &mut NearestNeighborDistance2Iterator {
+        let &mut Self {
             ref mut nodes,
             ref query_point,
         } = self;
-        nodes.extend(children.iter().map(|child: &RTreeNode<T>| {
+        nodes.extend(children.iter().map(|child| {
             let distance = match child {
                 RTreeNode::Parent(ref data) => data.envelope.distance_2(query_point),
                 RTreeNode::Leaf(ref t) => t.distance_2(query_point),
@@ -117,6 +121,8 @@ where
     }
 }
 
+impl<T> FusedIterator for NearestNeighborDistance2Iterator<'_, T> where T: PointDistance {}
+
 /// Iterator returned by [`RTree::nearest_neighbor_iter_with_distance_2`].
 pub struct NearestNeighborDistance2Iterator<'a, T>
 where
@@ -134,7 +140,7 @@ where
         root: &'a ParentNode<T>,
         query_point: <T::Envelope as Envelope>::Point,
     ) -> Self {
-        NearestNeighborIterator {
+        Self {
             iter: NearestNeighborDistance2Iterator::new(root, query_point),
         }
     }
@@ -150,6 +156,8 @@ where
         self.iter.next().map(|(t, _distance)| t)
     }
 }
+
+impl<T> FusedIterator for NearestNeighborIterator<'_, T> where T: PointDistance {}
 
 /// Iterator returned by [`RTree::nearest_neighbor_iter`].
 pub struct NearestNeighborIterator<'a, T>
@@ -274,7 +282,7 @@ where
     }
 
     // Calculate smallest minmax-distance
-    let mut smallest_min_max: Distance<T> = Bounded::max_value();
+    let mut smallest_min_max = Distance::<T>::max_value();
     let mut nodes = SmallHeap::new();
     extend_heap(&mut nodes, node, &query_point, &mut smallest_min_max);
     while let Some(current) = nodes.pop() {

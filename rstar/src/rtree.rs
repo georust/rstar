@@ -428,7 +428,7 @@ where
         V: FnMut(&'a T) -> ControlFlow<B>,
     {
         select_nodes(
-            self.root(),
+            &self.root,
             &SelectInEnvelopeFunction::new(envelope),
             &mut visitor,
         )
@@ -444,7 +444,7 @@ where
         V: FnMut(&'a mut T) -> ControlFlow<B>,
     {
         select_nodes_mut(
-            self.root_mut(),
+            &mut self.root,
             &SelectInEnvelopeFunction::new(envelope),
             &mut visitor,
         )
@@ -536,7 +536,7 @@ where
         V: FnMut(&'a T) -> ControlFlow<B>,
     {
         select_nodes(
-            self.root(),
+            &self.root,
             &SelectInEnvelopeFuncIntersecting::new(envelope),
             &mut visitor,
         )
@@ -552,7 +552,7 @@ where
         V: FnMut(&'a mut T) -> ControlFlow<B>,
     {
         select_nodes_mut(
-            self.root_mut(),
+            &mut self.root,
             &SelectInEnvelopeFuncIntersecting::new(envelope),
             &mut visitor,
         )
@@ -591,7 +591,7 @@ where
     where
         U: RTreeObject<Envelope = T::Envelope>,
     {
-        IntersectionIterator::new(self.root(), other.root())
+        IntersectionIterator::new(&self.root, &other.root)
     }
 
     /// Returns the tree's root node.
@@ -1189,7 +1189,7 @@ where
         max_squared_radius: Distance<T>,
     ) -> LocateWithinDistanceIterator<'_, T> {
         let selection_function = SelectWithinDistanceFunction::new(query_point, max_squared_radius);
-        LocateWithinDistanceIterator::new(self.root(), selection_function)
+        LocateWithinDistanceIterator::new(&self.root, selection_function)
     }
 
     /// Drain all elements of the tree within a certain distance.
@@ -1333,7 +1333,7 @@ where
     type Item = T;
 
     fn into_iter(self) -> Self::IntoIter {
-        IntoIter::new(self.root)
+        IntoIter::new(self.root, self.size)
     }
 }
 
