@@ -1,3 +1,4 @@
+use core::iter::FusedIterator;
 use core::mem::replace;
 
 use crate::algorithm::selection_functions::SelectionFunction;
@@ -6,7 +7,6 @@ use crate::object::RTreeObject;
 use crate::params::RTreeParams;
 use crate::{Envelope, RTree};
 
-#[cfg(not(test))]
 use alloc::{vec, vec::Vec};
 
 #[allow(unused_imports)] // Import is required when building without std
@@ -19,10 +19,11 @@ pub struct IntoIter<T>
 where
     T: RTreeObject,
 {
+    size: usize,
     /// The remaining children of the current node.
-    current: alloc::vec::IntoIter<RTreeNode<T>>,
+    current: vec::IntoIter<RTreeNode<T>>,
     /// The remaining children of each ancestor of the current node.
-    ancestors: Vec<alloc::vec::IntoIter<RTreeNode<T>>>,
+    ancestors: Vec<vec::IntoIter<RTreeNode<T>>>,
 }
 
 impl<T> IntoIter<T>
@@ -30,8 +31,9 @@ where
     T: RTreeObject,
 {
     #[inline]
-    pub(crate) fn new(root: ParentNode<T>) -> Self {
+    pub(crate) fn new(root: ParentNode<T>, size: usize) -> Self {
         Self {
+            size,
             current: root.children.into_iter(),
             ancestors: Vec::new(),
         }
@@ -49,7 +51,10 @@ where
         loop {
             while let Some(child) = self.current.next() {
                 match child {
-                    RTreeNode::Leaf(object) => return Some(object),
+                    RTreeNode::Leaf(object) => {
+                        self.size -= 1;
+                        return Some(object);
+                    }
                     RTreeNode::Parent(parent) => {
                         let siblings = replace(&mut self.current, parent.children.into_iter());
                         self.ancestors.push(siblings);
@@ -60,7 +65,22 @@ where
             self.current = self.ancestors.pop()?;
         }
     }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.len(), Some(self.len()))
+    }
 }
+
+impl<T> ExactSizeIterator for IntoIter<T>
+where
+    T: RTreeObject,
+{
+    fn len(&self) -> usize {
+        self.size
+    }
+}
+
+impl<T> FusedIterator for IntoIter<T> where T: RTreeObject {}
 
 /// Removes and returns the first element (depth first) selected by `removal_function`.
 ///
@@ -75,18 +95,20 @@ where
     Params: RTreeParams,
     R: SelectionFunction<T>,
 {
-    let root = rtree.root_mut();
+    let root = &mut rtree.root;
     // Do not call `should_unpack_parent` on an empty root as
     // its AABB is pathological and might make that function panic.
     if root.children.is_empty() || !removal_function.should_unpack_parent(&root.envelope) {
         return None;
     }
-    let removed = remove_first_recursive(root, removal_function)?;
-    *rtree.size_mut() -= 1;
-    Some(removed)
+    remove_first_recursive(root, &mut rtree.size, removal_function)
 }
 
-fn remove_first_recursive<T, R>(node: &mut ParentNode<T>, removal_function: &R) -> Option<T>
+fn remove_first_recursive<T, R>(
+    node: &mut ParentNode<T>,
+    size: &mut usize,
+    removal_function: &R,
+) -> Option<T>
 where
     T: RTreeObject,
     R: SelectionFunction<T>,
@@ -98,7 +120,11 @@ where
                     continue;
                 }
                 match node.children.swap_remove(index) {
-                    RTreeNode::Leaf(leaf) => leaf,
+                    RTreeNode::Leaf(leaf) => {
+                        *size -= 1;
+
+                        leaf
+                    }
                     RTreeNode::Parent(_) => unreachable!("This is a bug in rstar."),
                 }
             }
@@ -106,7 +132,7 @@ where
                 if !removal_function.should_unpack_parent(&data.envelope) {
                     continue;
                 }
-                let Some(removed) = remove_first_recursive(data, removal_function) else {
+                let Some(removed) = remove_first_recursive(data, size, removal_function) else {
                     continue;
                 };
                 // A node without children is not kept in its parent
@@ -160,13 +186,13 @@ where
         // Instead of using `new_with_params`, we avoid an allocation for
         // the normal usage and replace root with an empty `Vec`.
         let root = replace(
-            rtree.root_mut(),
+            &mut rtree.root,
             ParentNode {
                 children: vec![],
                 envelope: Envelope::new_empty(),
             },
         );
-        let original_size = replace(rtree.size_mut(), 0);
+        let original_size = replace(&mut rtree.size, 0);
 
         let m = Params::MIN_SIZE;
         let max_depth = (original_size as f32).log(m.max(2) as f32).ceil() as usize;
@@ -285,8 +311,8 @@ where
             if let Some((new_root, total_removed)) = self.pop_node(true) {
                 // This happens if we are done with the iteration.
                 // Set the root back in rtree and return None
-                *self.rtree.root_mut() = new_root;
-                *self.rtree.size_mut() = self.original_size - total_removed;
+                self.rtree.root = new_root;
+                self.rtree.size = self.original_size - total_removed;
                 return None;
             }
         }
@@ -310,8 +336,8 @@ where
         loop {
             debug_assert!(!self.node_stack.is_empty());
             if let Some((new_root, total_removed)) = self.pop_node(false) {
-                *self.rtree.root_mut() = new_root;
-                *self.rtree.size_mut() = self.original_size - total_removed;
+                self.rtree.root = new_root;
+                self.rtree.size = self.original_size - total_removed;
                 break;
             }
         }
