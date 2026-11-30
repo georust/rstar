@@ -33,7 +33,8 @@ where
 /// Represents an internal parent node.
 ///
 /// For most applications, using this type should not be required. Allows read access to this
-/// node's envelope and its children.
+/// node's envelope and its children, and reordering its children with
+/// [`children_mut`](ParentNode::children_mut).
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ParentNode<T>
@@ -78,6 +79,14 @@ where
     /// Returns this node's children
     pub fn children(&self) -> &[RTreeNode<T>] {
         &self.children
+    }
+
+    /// Returns this node's children for in-place mutation.
+    ///
+    /// [`RTree::root_mut`](crate::RTree::root_mut) explains what this is for, and the invariants of
+    /// the tree that changes must keep.
+    pub fn children_mut(&mut self) -> &mut [RTreeNode<T>] {
+        &mut self.children
     }
 
     /// Returns the smallest envelope that encompasses all children.
