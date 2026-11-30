@@ -182,8 +182,8 @@ where
     Params: RTreeParams,
     T: RTreeObject,
 {
-    root: ParentNode<T>,
-    size: usize,
+    pub(crate) root: ParentNode<T>,
+    pub(crate) size: usize,
     #[cfg_attr(feature = "serde", serde(skip))]
     _params: ::core::marker::PhantomData<Params>,
 }
@@ -336,10 +336,6 @@ where
     /// ```
     pub fn size(&self) -> usize {
         self.size
-    }
-
-    pub(crate) fn size_mut(&mut self) -> &mut usize {
-        &mut self.size
     }
 
     /// Returns an iterator over all elements contained in the tree.
