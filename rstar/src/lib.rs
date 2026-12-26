@@ -20,13 +20,17 @@
 //! For use with the wider Georust ecosystem, the primitives in the [`geo`](https://docs.rs/geo/latest/geo/#types) crate
 //! can also be used.
 //!
+//! # Parallel bulk loading
+//! Enable the `rayon` feature for [`RTree::bulk_load_parallel`], which builds the same tree as
+//! [`RTree::bulk_load`] on the current [Rayon](https://crates.io/crates/rayon) thread pool.
+//!
 //! # (De)Serialization
 //! Enable the `serde` feature for [serde](https://crates.io/crates/serde) support.
 //!
 //! # Mint compatibility with other crates
 //! Enable the `mint` feature for
 //! [`mint`](https://crates.io/crates/mint) support. See the
-//! documentation on the [mint] module for an expample of an
+//! documentation on the [mint] module for an example of an
 //! integration with the
 //! [`nalgebra`](https://crates.io/crates/nalgebra) crate.
 #![deny(missing_docs)]
