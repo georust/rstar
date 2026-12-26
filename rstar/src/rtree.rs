@@ -279,6 +279,22 @@ where
     }
 }
 
+#[cfg(feature = "rayon")]
+impl<T> RTree<T>
+where
+    T: RTreeObject + Send,
+    T::Envelope: Send,
+{
+    /// Creates a new r-tree with some elements already inserted, building independent subtrees
+    /// in parallel on the current [Rayon](https://docs.rs/rayon) thread pool.
+    ///
+    /// The tree is the same as the one [`RTree::bulk_load`] builds. This pays off for large
+    /// numbers of elements; small subtrees are built sequentially. Requires the `rayon` feature.
+    pub fn bulk_load_parallel(elements: Vec<T>) -> Self {
+        Self::bulk_load_with_params_parallel(elements)
+    }
+}
+
 impl<T, Params> RTree<T, Params>
 where
     Params: RTreeParams,
@@ -657,42 +673,38 @@ where
     ///     use rstar::{Envelope, AABB, RTreeObject};
     ///     let mut results = Vec::new();
     ///     
-    ///     // Returns the envelope computed from this node's children
+    ///     // Returns this parent's envelope, computed as the union of its children's envelopes
     ///     fn visit_bottom_up(
-    ///         node: &RTreeNode<PointWithLabel>,
+    ///         parent: &ParentNode<PointWithLabel>,
     ///         results: &mut Vec<(String, f32, f32)>
     ///     ) -> AABB<[f32; 2]> {
-    ///         match node {
-    ///             RTreeNode::Leaf(item) => {
-    ///                 // Leaf envelope is just the item's point
-    ///                 let env = item.envelope();
-    ///                 let lower = env.lower();
-    ///                 let upper = env.upper();
-    ///                 results.push((format!("Leaf({})", item.data), lower[0], upper[0]));
-    ///                 env
-    ///             }
-    ///             RTreeNode::Parent(parent) => {
-    ///                 // Compute this parent's envelope as union of children's envelopes
-    ///                 let mut parent_env = AABB::new_empty();
-    ///                 
-    ///                 // Merge all children's envelopes
-    ///                 for child in parent.children() {
-    ///                     let child_env = visit_bottom_up(child, results);
-    ///                     parent_env.merge(&child_env);
+    ///         let mut parent_env = AABB::new_empty();
+    ///
+    ///         // Visit all children first, merging their envelopes
+    ///         for child in parent.children() {
+    ///             let child_env = match child {
+    ///                 RTreeNode::Leaf(item) => {
+    ///                     // Leaf envelope is just the item's point
+    ///                     let env = item.envelope();
+    ///                     let lower = env.lower();
+    ///                     let upper = env.upper();
+    ///                     results.push((format!("Leaf({})", item.data), lower[0], upper[0]));
+    ///                     env
     ///                 }
-    ///                 
-    ///                 let lower = parent_env.lower();
-    ///                 let upper = parent_env.upper();
-    ///                 results.push((String::from("Parent"), lower[0], upper[0]));
-    ///                 
-    ///                 parent_env
-    ///             }
+    ///                 RTreeNode::Parent(child_parent) => visit_bottom_up(child_parent, results),
+    ///             };
+    ///             parent_env.merge(&child_env);
     ///         }
+    ///
+    ///         let lower = parent_env.lower();
+    ///         let upper = parent_env.upper();
+    ///         results.push((String::from("Parent"), lower[0], upper[0]));
+    ///
+    ///         parent_env
     ///     }
-    ///     
-    ///     // Start traversal from root wrapped as RTreeNode
-    ///     let root_node = RTreeNode::Parent(tree.root().clone());
-    ///     visit_bottom_up(&root_node, &mut results);
+    ///
+    ///     // Start traversal from the root
+    ///     visit_bottom_up(tree.root(), &mut results);
     ///     
     ///     results
     /// }
@@ -736,7 +748,53 @@ where
         &self.root
     }
 
-    pub(crate) fn root_mut(&mut self) -> &mut ParentNode<T> {
+    /// Returns the tree's root node for in-place mutation.
+    ///
+    /// This is mostly meant for reordering children with [`ParentNode::children_mut`]: `iter`,
+    /// `iter_mut` and the `locate_*` methods visit the children of each node in the order of
+    /// [`ParentNode::children`]. Insertions and removals may change this order.
+    ///
+    /// *Note*: It is a logic error to break the invariants of the tree:
+    ///
+    /// - every parent node's envelope is the smallest envelope that encompasses all its children
+    /// - all leaves are on the same level
+    /// - [`size`](RTree::size) returns the number of objects in the tree
+    ///
+    /// Reordering children keeps these invariants, while moving a node to another parent or
+    /// replacing a node can break them.
+    ///
+    /// # Example
+    ///
+    /// Sort each node's children with the largest areas first. The `locate_*` methods then test a
+    /// node's larger children before its smaller ones, so a collision test that stops at its first
+    /// hit can find one sooner. This orders the children within each node (not across the whole
+    /// tree), so the first hit isn't always the largest:
+    ///
+    /// ```
+    /// use rstar::primitives::Rectangle;
+    /// use rstar::{Envelope, ParentNode, RTree, RTreeNode, RTreeNum, RTreeObject};
+    /// use std::cmp::Reverse;
+    ///
+    /// fn sort_by_area_descending(parent: &mut ParentNode<Rectangle<[f64; 2]>>) {
+    ///     let children = parent.children_mut();
+    ///     children.sort_unstable_by_key(|child| Reverse(child.envelope().area().ord()));
+    ///     for child in children {
+    ///         if let RTreeNode::Parent(child) = child {
+    ///             sort_by_area_descending(child);
+    ///         }
+    ///     }
+    /// }
+    ///
+    /// let small = Rectangle::from_corners([0.0, 0.0], [1.0, 1.0]);
+    /// let medium = Rectangle::from_corners([0.0, 0.0], [2.0, 2.0]);
+    /// let large = Rectangle::from_corners([5.0, 5.0], [9.0, 9.0]);
+    /// let mut tree = RTree::bulk_load(vec![small, medium, large]);
+    /// sort_by_area_descending(tree.root_mut());
+    ///
+    /// let areas = tree.root().children().iter().map(|child| child.envelope().area());
+    /// assert!(areas.is_sorted_by_key(|area| Reverse(area.ord())));
+    /// ```
+    pub fn root_mut(&mut self) -> &mut ParentNode<T> {
         &mut self.root
     }
 
@@ -804,6 +862,22 @@ where
     }
 }
 
+#[cfg(feature = "rayon")]
+impl<T, Params> RTree<T, Params>
+where
+    Params: RTreeParams,
+    T: RTreeObject + Send,
+    T::Envelope: Send,
+{
+    /// Creates a new r-tree with some given elements and configurable parameters, building
+    /// independent subtrees in parallel.
+    ///
+    /// For more information refer to [`RTree::bulk_load_parallel`] and [`RTreeParams`].
+    pub fn bulk_load_with_params_parallel(elements: Vec<T>) -> Self {
+        Self::new_from_bulk_loading(elements, bulk_load::bulk_load_parallel::<_, Params>)
+    }
+}
+
 impl<T, Params> RTree<T, Params>
 where
     Params: RTreeParams,
@@ -814,7 +888,8 @@ where
     /// Method [contains_point](PointDistance::contains_point)
     /// is used to determine if a tree element contains the given point.
     ///
-    /// If multiple elements contain the given point, any of them is returned.
+    /// If multiple elements contain the given point, the first one from
+    /// [`locate_all_at_point`](Self::locate_all_at_point) is returned.
     pub fn locate_at_point(&self, point: <T::Envelope as Envelope>::Point) -> Option<&T> {
         self.locate_all_at_point(point).next()
     }
@@ -1358,7 +1433,7 @@ mod test {
     use super::RTree;
     use crate::algorithm::rstar::RStarInsertionStrategy;
     use crate::params::RTreeParams;
-    use crate::test_utilities::{create_random_points, SEED_1};
+    use crate::test_utilities::{create_random_points, SEED_1, SEED_2};
     use crate::DefaultParams;
 
     struct TestParams;
@@ -1513,5 +1588,44 @@ mod test {
             tree.insert(node);
             tree.root().sanity_check::<DefaultParams>(false);
         }
+    }
+
+    #[test]
+    fn test_root_mut_reorder_children() {
+        use crate::node::{ParentNode, RTreeNode};
+
+        fn reverse_children(parent: &mut ParentNode<[f64; 2]>) {
+            let children = parent.children_mut();
+            children.reverse();
+            for child in children {
+                if let RTreeNode::Parent(child) = child {
+                    reverse_children(child);
+                }
+            }
+        }
+
+        let points = create_random_points(1000, SEED_1);
+        let more_points = create_random_points(1000, SEED_2);
+        let mut tree = RTree::bulk_load(points.clone());
+        let mut reversed: Vec<_> = tree.iter().copied().collect();
+        reversed.reverse();
+
+        // Reversing the children of every node reverses the order of `iter`.
+        reverse_children(tree.root_mut());
+        assert_eq!(tree.iter().copied().collect::<Vec<_>>(), reversed);
+        tree.root().sanity_check::<DefaultParams>(false);
+
+        // Insertion and removal work regardless of child order.
+        for point in &more_points {
+            tree.insert(*point);
+        }
+
+        for point in &points {
+            assert_eq!(tree.remove(point), Some(*point));
+        }
+
+        tree.root().sanity_check::<DefaultParams>(false);
+        assert_eq!(tree.size(), more_points.len());
+        assert!(more_points.iter().all(|point| tree.contains(point)));
     }
 }
