@@ -10,6 +10,8 @@ use ordered_float::{NotNan, OrderedFloat};
 ///  - [Wrapping](core::num::Wrapping) versions of the above
 ///  - f32, f64
 ///
+/// as well as with [`NotNan`] and [`OrderedFloat`] versions of f32 and f64.
+///
 /// r-trees require a *total* order on their scalars.
 /// [`RTreeNum::OrdType`] supplies that ordering. Integral types, which are already Ord,
 /// are their own OrdType. `f32` and `f64` use [`ordered_float::OrderedFloat`].
@@ -234,6 +236,7 @@ macro_rules! impl_rtree_num_for_ord {
 
 // Keep this list in sync with `tests::test_types`, which asserts these types implement `RTreeNum`.
 impl_rtree_num_for_ord!(i8, i16, i32, i64, i128, isize);
+impl_rtree_num_for_ord!(OrderedFloat<f32>, OrderedFloat<f64>);
 
 impl<T> RTreeNum for Wrapping<T>
 where
@@ -638,6 +641,10 @@ mod tests {
         assert_impl_rtreenum::<Wrapping<isize>>();
         assert_impl_rtreenum::<f32>();
         assert_impl_rtreenum::<f64>();
+        assert_impl_rtreenum::<NotNan<f32>>();
+        assert_impl_rtreenum::<NotNan<f64>>();
+        assert_impl_rtreenum::<OrderedFloat<f32>>();
+        assert_impl_rtreenum::<OrderedFloat<f64>>();
     }
 
     macro_rules! test_tuple_configuration {
