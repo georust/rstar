@@ -6,6 +6,7 @@
 ## Added
 - `RTree::root_mut` and `ParentNode::children_mut` provide mutable access to the internal structure of a tree, e.g. to sort the children of each node, which `iter`, `iter_mut` and the `locate_*` methods visit in order. Breaking the invariants of the tree through them is a logic error ([#276](https://github.com/georust/rstar/issues/276)).
 - `RTreeNum` is implemented for `OrderedFloat<f32>` and `OrderedFloat<f64>`. This is a convenience as `ordered_float` is a dependency already: without it, using them as scalars takes a local newtype that implements `RTreeNum`.
+- `RTree::nearest_neighbor_mut`, and a note on the other `_mut` methods that the envelopes of the elements must not change through them ([#114](https://github.com/georust/rstar/issues/114)).
 
 # 0.14.0
 
