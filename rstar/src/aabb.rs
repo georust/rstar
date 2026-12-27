@@ -1,4 +1,4 @@
-use crate::point::{max_inline, Point, PointExt, RTreeNum};
+use crate::point::{max_inline, min_inline, Point, PointExt, RTreeNum};
 use crate::{Envelope, RTreeObject};
 use num_traits::{Bounded, One, Zero};
 
@@ -120,11 +120,11 @@ where
     /// Returns the squared distance to the AABB's [min_point](AABB::min_point)
     #[inline]
     pub fn distance_2(&self, point: &P) -> P::Scalar {
-        if self.contains_point(point) {
-            Zero::zero()
-        } else {
-            self.min_point(point).sub(point).length_2()
-        }
+        (0..P::DIMENSIONS).fold(P::Scalar::zero(), |acc, i| {
+            let p = point.nth(i);
+            let d = min_inline(self.upper.nth(i), max_inline(self.lower.nth(i), p)) - p;
+            d * d + acc
+        })
     }
 }
 
@@ -422,6 +422,156 @@ mod test {
             Some(&point(10.0, 20.0))
         );
         assert_eq!(tree.locate_at_point(point(0.5, 0.5)), None);
+    }
+
+    fn reference_distance_2<P: crate::Point>(aabb: &AABB<P>, point: &P) -> P::Scalar {
+        use crate::point::PointExt;
+        use num_traits::Zero;
+
+        if aabb.contains_point(point) {
+            Zero::zero()
+        } else {
+            aabb.min_point(point).sub(point).length_2()
+        }
+    }
+
+    #[test]
+    fn test_distance_2_parity_edge_cases() {
+        use ordered_float::NotNan;
+
+        // 2D f64: interior, boundary, corners, negative coordinates, signed zeroes, degenerate
+        let boxes_2d = [
+            AABB::from_corners([0.0f64, 0.0], [1.0, 1.0]),
+            AABB::from_corners([-10.5, -20.25], [-2.5, -1.75]),
+            AABB::from_corners([-1.0, -1.0], [-0.0, -0.0]),
+            AABB::from_point([3.5, -4.5]),
+            AABB::from_corners([2.0, -5.0], [2.0, 5.0]),
+            AABB::from_corners([-3.0, 4.0], [7.0, 4.0]),
+        ];
+        let probes_2d = [
+            [0.0f64, 0.0],
+            [-0.0, -0.0],
+            [-0.0, 0.0],
+            [0.5, 0.5],
+            [1.0, 1.0],
+            [-0.5, 0.5],
+            [1.5, 0.5],
+            [0.5, -0.5],
+            [0.5, 1.5],
+            [-1.5, -2.5],
+            [2.5, 3.5],
+            [-6.0, -10.0],
+            [-10.5, -1.75],
+            [-15.0, -25.0],
+            [3.5, -4.5],
+            [2.0, 0.0],
+            [2.0, 8.0],
+            [0.0, 4.0],
+        ];
+        for aabb in &boxes_2d {
+            for p in &probes_2d {
+                let got = aabb.distance_2(p);
+                let expected = reference_distance_2(aabb, p);
+                assert_eq!(
+                    got.to_bits(),
+                    expected.to_bits(),
+                    "2D f64 mismatch for box={aabb:?}, p={p:?}: got={got:?}, expected={expected:?}"
+                );
+            }
+        }
+
+        // NaN query point against finite box stays NaN
+        let unit = AABB::from_corners([0.0f64, 0.0], [1.0, 1.0]);
+        assert!(unit.distance_2(&[f64::NAN, 0.5]).is_nan());
+        assert!(unit.distance_2(&[0.5, f64::NAN]).is_nan());
+
+        // 3D f32: interior, boundary, negative, degenerate
+        let boxes_3d = [
+            AABB::from_corners([-2.0f32, -3.0, -4.0], [5.0, 6.0, 7.0]),
+            AABB::from_point([-1.25f32, 0.0, 2.5]),
+            AABB::from_corners([0.0f32, 1.0, 2.0], [0.0, 1.0, 5.0]),
+        ];
+        let probes_3d = [
+            [0.0f32, 0.0, 0.0],
+            [-0.0, -0.0, -0.0],
+            [-2.0, -3.0, -4.0],
+            [5.0, 6.0, 7.0],
+            [-5.0, 0.0, 10.0],
+            [-1.25, 0.0, 2.5],
+            [0.0, 1.0, 3.5],
+            [1.0, 2.0, -1.0],
+        ];
+        for aabb in &boxes_3d {
+            for p in &probes_3d {
+                let got = aabb.distance_2(p);
+                let expected = reference_distance_2(aabb, p);
+                assert_eq!(
+                    got.to_bits(),
+                    expected.to_bits(),
+                    "3D f32 mismatch for box={aabb:?}, p={p:?}"
+                );
+            }
+        }
+
+        // Integer coordinates including interior, boundary, negative, and degenerate boxes
+        let int_boxes = [
+            AABB::from_corners([-10i32, -20], [10, 20]),
+            AABB::from_point([7i32, -3]),
+            AABB::from_corners([5i32, -5], [5, 5]),
+        ];
+        let int_probes = [
+            [0i32, 0],
+            [-10, -20],
+            [10, 20],
+            [-15, 0],
+            [15, 25],
+            [7, -3],
+            [5, 0],
+            [5, 10],
+        ];
+        for aabb in &int_boxes {
+            for p in &int_probes {
+                assert_eq!(aabb.distance_2(p), reference_distance_2(aabb, p));
+            }
+        }
+
+        // Randomized parity sweep across f64, f32, NotNan<f64>
+        let pts = crate::test_utilities::create_random_points(400, crate::test_utilities::SEED_1);
+        let queries =
+            crate::test_utilities::create_random_points(100, crate::test_utilities::SEED_2);
+        for pair in pts.as_chunks::<2>().0 {
+            let aabb = AABB::from_corners(pair[0], pair[1]);
+            let aabb_f32 = AABB::from_corners(
+                [pair[0][0] as f32, pair[0][1] as f32],
+                [pair[1][0] as f32, pair[1][1] as f32],
+            );
+            let aabb_nn = AABB::from_corners(
+                [
+                    NotNan::new(pair[0][0]).unwrap(),
+                    NotNan::new(pair[0][1]).unwrap(),
+                ],
+                [
+                    NotNan::new(pair[1][0]).unwrap(),
+                    NotNan::new(pair[1][1]).unwrap(),
+                ],
+            );
+            for &q in &queries {
+                assert_eq!(
+                    aabb.distance_2(&q).to_bits(),
+                    reference_distance_2(&aabb, &q).to_bits()
+                );
+                let q32 = [q[0] as f32, q[1] as f32];
+                assert_eq!(
+                    aabb_f32.distance_2(&q32).to_bits(),
+                    reference_distance_2(&aabb_f32, &q32).to_bits()
+                );
+                let qnn = [NotNan::new(q[0]).unwrap(), NotNan::new(q[1]).unwrap()];
+                assert_eq!(
+                    aabb_nn.distance_2(&qnn),
+                    reference_distance_2(&aabb_nn, &qnn)
+                );
+            }
+        }
     }
 
     // document some known panic cases with NotNan

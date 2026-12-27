@@ -8,6 +8,7 @@ use crate::{envelope::Envelope, object::Distance};
 #[cfg(not(test))]
 use alloc::vec::Vec;
 use num_traits::{Bounded, Zero};
+use smallvec::SmallVec;
 
 /// Panic message when insertion finds a leaf but expects a parent node.
 const BUG_OR_BROKEN_INVARIANTS: &str =
@@ -248,45 +249,90 @@ where
     }
 }
 
+const INLINE_SPLIT_ENVELOPES: usize = 16;
+
+fn build_suffix_envelopes<T>(
+    children: &[RTreeNode<T>],
+    min_size: usize,
+    suffix_envelopes: &mut SmallVec<[T::Envelope; INLINE_SPLIT_ENVELOPES]>,
+) where
+    T: RTreeObject,
+{
+    let until = children.len() - min_size + 1;
+    suffix_envelopes.clear();
+
+    let mut second_envelope = T::Envelope::new_empty();
+    for child in children[until..].iter().rev() {
+        second_envelope.merge(&child.envelope());
+    }
+    for child in children[min_size..until].iter().rev() {
+        second_envelope.merge(&child.envelope());
+        suffix_envelopes.push(second_envelope.clone());
+    }
+}
+
 fn split<T, Params>(node: &mut ParentNode<T>) -> RTreeNode<T>
 where
     T: RTreeObject,
     Params: RTreeParams,
 {
-    let axis = get_split_axis::<_, Params>(node);
-    let zero = Distance::<T>::zero();
-    debug_assert!(node.children.len() >= 2);
-    // Sort along axis
-    T::Envelope::sort_envelopes(axis, &mut node.children);
-    let mut best = (zero.ord(), zero.ord());
     let min_size = Params::MIN_SIZE;
-    let mut best_index = min_size;
+    let until = node.children.len() - min_size + 1;
+    let mut suffix_envelopes = SmallVec::with_capacity(until - min_size);
+    let axis = get_split_axis::<_, Params>(node, &mut suffix_envelopes);
+    debug_assert!(node.children.len() >= 2);
+    // `get_split_axis` leaves `node.children` and `suffix_envelopes` ordered along the last axis.
+    if axis + 1 != <T::Envelope as Envelope>::Point::DIMENSIONS {
+        T::Envelope::sort_envelopes(axis, &mut node.children);
+        build_suffix_envelopes(&node.children, min_size, &mut suffix_envelopes);
+    }
 
-    for k in min_size..=node.children.len() - min_size {
-        let mut first_envelope = node.children[k - 1].envelope();
-        let mut second_envelope = node.children[k].envelope();
-        let (l, r) = node.children.split_at(k);
-        for child in l {
-            first_envelope.merge(&child.envelope());
-        }
-        for child in r {
-            second_envelope.merge(&child.envelope());
-        }
+    let mut first_envelope = T::Envelope::new_empty();
+    for child in &node.children[..min_size] {
+        first_envelope.merge(&child.envelope());
+    }
+
+    let mut suffix_iter = suffix_envelopes.into_iter().rev();
+    let second_envelope = suffix_iter
+        .next()
+        .expect("split requires at least 2 * MIN_SIZE children");
+    let mut best = (
+        first_envelope.intersection_area(&second_envelope).ord(),
+        (first_envelope.area() + second_envelope.area()).ord(),
+    );
+    let mut best_index = min_size;
+    let mut best_first_envelope = first_envelope.clone();
+    let mut best_second_envelope = second_envelope;
+
+    for (offset, (child, second_envelope)) in node.children[min_size..]
+        .iter()
+        .zip(suffix_iter)
+        .enumerate()
+    {
+        first_envelope.merge(&child.envelope());
 
         let overlap_value = first_envelope.intersection_area(&second_envelope);
         let area_value = first_envelope.area() + second_envelope.area();
         let new_best = (overlap_value.ord(), area_value.ord());
-        if new_best < best || k == min_size {
+        if new_best < best {
             best = new_best;
-            best_index = k;
+            best_index = min_size + offset + 1;
+            best_first_envelope = first_envelope.clone();
+            best_second_envelope = second_envelope;
         }
     }
     let off_split = node.children.split_off(best_index);
-    node.envelope = envelope_for_children(&node.children);
-    RTreeNode::Parent(ParentNode::new_parent(off_split))
+    node.envelope = best_first_envelope;
+    RTreeNode::Parent(ParentNode {
+        envelope: best_second_envelope,
+        children: off_split,
+    })
 }
 
-fn get_split_axis<T, Params>(node: &mut ParentNode<T>) -> usize
+fn get_split_axis<T, Params>(
+    node: &mut ParentNode<T>,
+    suffix_envelopes: &mut SmallVec<[T::Envelope; INLINE_SPLIT_ENVELOPES]>,
+) -> usize
 where
     T: RTreeObject,
     Params: RTreeParams,
@@ -294,34 +340,32 @@ where
     let mut best_goodness = Distance::<T>::max_value().ord();
     let mut best_axis = 0;
     let min_size = Params::MIN_SIZE;
-    let until = node.children.len() - min_size + 1;
     for axis in 0..<T::Envelope as Envelope>::Point::DIMENSIONS {
         // Sort children along the current axis
         T::Envelope::sort_envelopes(axis, &mut node.children);
+        build_suffix_envelopes(&node.children, min_size, suffix_envelopes);
+
         let mut first_envelope = T::Envelope::new_empty();
-        let mut second_envelope = T::Envelope::new_empty();
         for child in &node.children[..min_size] {
             first_envelope.merge(&child.envelope());
         }
-        for child in &node.children[until..] {
-            second_envelope.merge(&child.envelope());
-        }
-        for k in min_size..until {
-            let mut first_modified = first_envelope.clone();
-            let mut second_modified = second_envelope.clone();
-            let (l, r) = node.children.split_at(k);
-            for child in l {
-                first_modified.merge(&child.envelope());
-            }
-            for child in r {
-                second_modified.merge(&child.envelope());
-            }
-
+        let mut suffix_iter = suffix_envelopes.iter().rev();
+        if let Some(second_envelope) = suffix_iter.next() {
             let perimeter_value =
-                first_modified.perimeter_value() + second_modified.perimeter_value();
+                first_envelope.perimeter_value() + second_envelope.perimeter_value();
             if best_goodness > perimeter_value.ord() {
                 best_axis = axis;
                 best_goodness = perimeter_value.ord();
+            }
+            for (child, second_envelope) in node.children[min_size..].iter().zip(suffix_iter) {
+                first_envelope.merge(&child.envelope());
+
+                let perimeter_value =
+                    first_envelope.perimeter_value() + second_envelope.perimeter_value();
+                if best_goodness > perimeter_value.ord() {
+                    best_axis = axis;
+                    best_goodness = perimeter_value.ord();
+                }
             }
         }
     }
@@ -354,7 +398,16 @@ where
 
 #[cfg(test)]
 mod test {
-    use crate::{Envelope, ParentNode, RTree, RTreeNode, RTreeObject, AABB};
+    use super::{get_split_axis, split, RStarInsertionStrategy};
+    use crate::node::envelope_for_children;
+    use crate::object::Distance;
+    use crate::point::{Point, RTreeNum};
+    use crate::primitives::Rectangle;
+    use crate::{
+        DefaultParams, Envelope, ParentNode, RTree, RTreeNode, RTreeObject, RTreeParams, AABB,
+    };
+    use num_traits::{Bounded, Zero};
+    use smallvec::SmallVec;
 
     /// An envelope that also counts the elements below it, which is only right if every
     /// element is merged into the envelope of each of its ancestors exactly once.
@@ -482,5 +535,295 @@ mod test {
         let point = [10.0, 10.0];
         *tree.root_mut().children_mut().last_mut().unwrap() = RTreeNode::Leaf(point);
         tree.insert(point);
+    }
+
+    fn reference_get_split_axis<T, Params>(node: &mut ParentNode<T>) -> usize
+    where
+        T: RTreeObject,
+        Params: RTreeParams,
+    {
+        let mut best_goodness = Distance::<T>::max_value().ord();
+        let mut best_axis = 0;
+        let min_size = Params::MIN_SIZE;
+        let until = node.children.len() - min_size + 1;
+        for axis in 0..<T::Envelope as Envelope>::Point::DIMENSIONS {
+            T::Envelope::sort_envelopes(axis, &mut node.children);
+            let mut first_envelope = T::Envelope::new_empty();
+            let mut second_envelope = T::Envelope::new_empty();
+            for child in &node.children[..min_size] {
+                first_envelope.merge(&child.envelope());
+            }
+            for child in &node.children[until..] {
+                second_envelope.merge(&child.envelope());
+            }
+            for k in min_size..until {
+                let mut first_modified = first_envelope.clone();
+                let mut second_modified = second_envelope.clone();
+                let (l, r) = node.children.split_at(k);
+                for child in l {
+                    first_modified.merge(&child.envelope());
+                }
+                for child in r {
+                    second_modified.merge(&child.envelope());
+                }
+
+                let perimeter_value =
+                    first_modified.perimeter_value() + second_modified.perimeter_value();
+                if best_goodness > perimeter_value.ord() {
+                    best_axis = axis;
+                    best_goodness = perimeter_value.ord();
+                }
+            }
+        }
+        best_axis
+    }
+
+    fn reference_split<T, Params>(node: &mut ParentNode<T>) -> (usize, RTreeNode<T>)
+    where
+        T: RTreeObject,
+        Params: RTreeParams,
+    {
+        let axis = reference_get_split_axis::<_, Params>(node);
+        let zero = Distance::<T>::zero();
+        T::Envelope::sort_envelopes(axis, &mut node.children);
+        let mut best = (zero.ord(), zero.ord());
+        let min_size = Params::MIN_SIZE;
+        let mut best_index = min_size;
+
+        for k in min_size..=node.children.len() - min_size {
+            let mut first_envelope = node.children[k - 1].envelope();
+            let mut second_envelope = node.children[k].envelope();
+            let (l, r) = node.children.split_at(k);
+            for child in l {
+                first_envelope.merge(&child.envelope());
+            }
+            for child in r {
+                second_envelope.merge(&child.envelope());
+            }
+
+            let overlap_value = first_envelope.intersection_area(&second_envelope);
+            let area_value = first_envelope.area() + second_envelope.area();
+            let new_best = (overlap_value.ord(), area_value.ord());
+            if new_best < best || k == min_size {
+                best = new_best;
+                best_index = k;
+            }
+        }
+        let off_split = node.children.split_off(best_index);
+        node.envelope = envelope_for_children(&node.children);
+        (axis, RTreeNode::Parent(ParentNode::new_parent(off_split)))
+    }
+
+    fn assert_split_parity<T, Params>(children: Vec<RTreeNode<T>>) -> usize
+    where
+        T: RTreeObject + Clone + PartialEq + core::fmt::Debug,
+        Params: RTreeParams,
+    {
+        let mut ref_node = ParentNode::new_parent(children.clone());
+        let mut opt_node = ParentNode::new_parent(children);
+
+        let mut suffix_envelopes = SmallVec::new();
+        let mut axis_check_node = opt_node.clone();
+        let opt_axis = get_split_axis::<T, Params>(&mut axis_check_node, &mut suffix_envelopes);
+
+        let (ref_axis, ref_right) = reference_split::<T, Params>(&mut ref_node);
+        let opt_right = split::<T, Params>(&mut opt_node);
+
+        assert_eq!(opt_axis, ref_axis, "split axis mismatch");
+        assert_eq!(
+            opt_node.children.len(),
+            ref_node.children.len(),
+            "split index mismatch"
+        );
+        assert_eq!(
+            opt_node.envelope, ref_node.envelope,
+            "left envelope mismatch"
+        );
+
+        let (RTreeNode::Parent(ref_right), RTreeNode::Parent(opt_right)) = (ref_right, opt_right)
+        else {
+            panic!("split must return a parent node");
+        };
+        assert_eq!(
+            opt_right.children.len(),
+            ref_right.children.len(),
+            "right child count mismatch"
+        );
+        assert_eq!(
+            opt_right.envelope, ref_right.envelope,
+            "right envelope mismatch"
+        );
+        assert_eq!(
+            opt_node.envelope,
+            envelope_for_children(&opt_node.children),
+            "left envelope does not match children"
+        );
+        assert_eq!(
+            opt_right.envelope,
+            envelope_for_children(&opt_right.children),
+            "right envelope does not match children"
+        );
+        opt_axis
+    }
+
+    struct LargeParams;
+    impl RTreeParams for LargeParams {
+        const MIN_SIZE: usize = 10;
+        const MAX_SIZE: usize = 30;
+        const REINSERTION_COUNT: usize = 5;
+        type DefaultInsertionStrategy = RStarInsertionStrategy;
+    }
+
+    struct WideSplitParams;
+    impl RTreeParams for WideSplitParams {
+        const MIN_SIZE: usize = 2;
+        const MAX_SIZE: usize = 40;
+        const REINSERTION_COUNT: usize = 1;
+        type DefaultInsertionStrategy = RStarInsertionStrategy;
+    }
+
+    struct MinSizeOneParams;
+    impl RTreeParams for MinSizeOneParams {
+        const MIN_SIZE: usize = 1;
+        const MAX_SIZE: usize = 4;
+        const REINSERTION_COUNT: usize = 0;
+        type DefaultInsertionStrategy = RStarInsertionStrategy;
+    }
+
+    struct SingleCandidateParams;
+    impl RTreeParams for SingleCandidateParams {
+        const MIN_SIZE: usize = 3;
+        const MAX_SIZE: usize = 5;
+        const REINSERTION_COUNT: usize = 0;
+        type DefaultInsertionStrategy = RStarInsertionStrategy;
+    }
+
+    #[test]
+    fn test_split_and_get_split_axis_parity_2d_and_3d() {
+        let points_2d =
+            crate::test_utilities::create_random_points(2000, crate::test_utilities::SEED_1);
+        let mut seen_axes_2d = [false; 2];
+
+        for chunk in points_2d
+            .as_chunks::<{ DefaultParams::MAX_SIZE + 1 }>()
+            .0
+            .iter()
+            .take(60)
+        {
+            let children = chunk.iter().copied().map(RTreeNode::Leaf).collect();
+            let axis = assert_split_parity::<[f64; 2], DefaultParams>(children);
+            seen_axes_2d[axis] = true;
+        }
+        assert!(
+            seen_axes_2d.iter().all(|&seen| seen),
+            "expected both 2D axes to be chosen across samples"
+        );
+
+        for chunk in points_2d
+            .as_chunks::<{ LargeParams::MAX_SIZE + 1 }>()
+            .0
+            .iter()
+            .take(30)
+        {
+            let children = chunk.iter().copied().map(RTreeNode::Leaf).collect();
+            assert_split_parity::<[f64; 2], LargeParams>(children);
+        }
+
+        for chunk in points_2d
+            .as_chunks::<{ WideSplitParams::MAX_SIZE + 1 }>()
+            .0
+            .iter()
+            .take(30)
+        {
+            let children = chunk.iter().copied().map(RTreeNode::Leaf).collect();
+            assert_split_parity::<[f64; 2], WideSplitParams>(children);
+        }
+
+        for chunk in points_2d
+            .as_chunks::<{ MinSizeOneParams::MAX_SIZE + 1 }>()
+            .0
+            .iter()
+            .take(30)
+        {
+            let children = chunk.iter().copied().map(RTreeNode::Leaf).collect();
+            assert_split_parity::<[f64; 2], MinSizeOneParams>(children);
+        }
+
+        for chunk in points_2d
+            .as_chunks::<{ SingleCandidateParams::MAX_SIZE + 1 }>()
+            .0
+            .iter()
+            .take(30)
+        {
+            let children = chunk.iter().copied().map(RTreeNode::Leaf).collect();
+            assert_split_parity::<[f64; 2], SingleCandidateParams>(children);
+        }
+
+        // 3D points (default and large parameters)
+        let points_3d: Vec<[f64; 3]> = points_2d
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|c| [c[0][0], c[1][1], c[2][0]])
+            .collect();
+        let mut seen_axes_3d = [false; 3];
+        for chunk in points_3d
+            .as_chunks::<{ DefaultParams::MAX_SIZE + 1 }>()
+            .0
+            .iter()
+            .take(60)
+        {
+            let children = chunk.iter().copied().map(RTreeNode::Leaf).collect();
+            let axis = assert_split_parity::<[f64; 3], DefaultParams>(children);
+            seen_axes_3d[axis] = true;
+        }
+        assert!(
+            seen_axes_3d.iter().all(|&seen| seen),
+            "expected all 3D axes to be chosen across samples"
+        );
+
+        for chunk in points_3d
+            .as_chunks::<{ LargeParams::MAX_SIZE + 1 }>()
+            .0
+            .iter()
+            .take(15)
+        {
+            let children = chunk.iter().copied().map(RTreeNode::Leaf).collect();
+            assert_split_parity::<[f64; 3], LargeParams>(children);
+        }
+
+        // Rectangles with overlapping extents
+        let rects =
+            crate::test_utilities::create_random_rectangles(1200, crate::test_utilities::SEED_2);
+        for chunk in rects
+            .as_chunks::<{ LargeParams::MAX_SIZE + 1 }>()
+            .0
+            .iter()
+            .take(30)
+        {
+            let children = chunk.iter().copied().map(RTreeNode::Leaf).collect();
+            assert_split_parity::<Rectangle<[f64; 2]>, LargeParams>(children);
+        }
+
+        // Duplicate integer coordinates exercising exact tie-breaking
+        let tie_points: Vec<RTreeNode<[i32; 2]>> = (0..31i32)
+            .map(|i| RTreeNode::Leaf([i % 5, i / 5]))
+            .collect();
+        assert_split_parity::<[i32; 2], LargeParams>(tie_points);
+
+        // End-to-end sequential insertion sanity check with custom parameters
+        let mut tree_large: RTree<[f64; 2], LargeParams> = RTree::new_with_params();
+        for &p in points_2d.iter().take(500) {
+            tree_large.insert(p);
+        }
+        assert_eq!(tree_large.size(), 500);
+        tree_large.root().sanity_check::<LargeParams>(true);
+
+        let mut tree_3d: RTree<[f64; 3], LargeParams> = RTree::new_with_params();
+        for &p in points_3d.iter().take(400) {
+            tree_3d.insert(p);
+        }
+        assert_eq!(tree_3d.size(), 400);
+        tree_3d.root().sanity_check::<LargeParams>(true);
     }
 }
