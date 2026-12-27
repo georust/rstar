@@ -196,6 +196,13 @@ where
     T: RTreeObject + PointDistance,
 {
     fn should_unpack_parent(&self, parent_envelope: &T::Envelope) -> bool {
+        // `NaN` is the largest value in the total order, but nothing is within a `NaN` distance.
+        // As this includes the root, the leaves don't need this check.
+        #[allow(clippy::eq_op)]
+        if self.squared_max_distance != self.squared_max_distance {
+            return false;
+        }
+
         let envelope_distance = parent_envelope.distance_2(&self.circle_origin);
         envelope_distance.ord() <= self.squared_max_distance.ord()
     }

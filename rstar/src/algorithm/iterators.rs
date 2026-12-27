@@ -586,6 +586,23 @@ mod test {
         }
     }
 
+    /// No distance is less than or equal to `NaN`, although `NaN` is the largest value in the
+    /// total order of the scalars.
+    #[test]
+    fn test_nothing_is_within_a_nan_distance() {
+        let mut tree = RTree::bulk_load(create_random_points(100, SEED_1));
+        let origin = [0.5, 0.5];
+
+        assert_eq!(tree.locate_within_distance(origin, f64::NAN).count(), 0);
+        assert_eq!(tree.drain_within_distance(origin, f64::NAN).count(), 0);
+        assert_eq!(tree.size(), 100);
+
+        assert_eq!(
+            tree.locate_within_distance(origin, f64::INFINITY).count(),
+            100
+        );
+    }
+
     #[test]
     fn test_locate_within_distance_on_empty_tree() {
         let tree: RTree<[f64; 3]> = RTree::new();
