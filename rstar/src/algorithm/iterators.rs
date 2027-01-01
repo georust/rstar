@@ -1,6 +1,7 @@
 use crate::algorithm::selection_functions::*;
 use crate::node::{ParentNode, RTreeNode};
 use crate::object::RTreeObject;
+use core::iter::FusedIterator;
 use core::mem::{replace, take};
 use core::ops::ControlFlow;
 use core::slice::{Iter, IterMut};
@@ -116,6 +117,13 @@ where
             current = self.ancestors.pop()?;
         }
     }
+}
+
+impl<T, Func> FusedIterator for SelectionIterator<'_, T, Func>
+where
+    T: RTreeObject,
+    Func: SelectionFunction<T>,
+{
 }
 
 /// Internal iteration variant of [`SelectionIterator`]
@@ -234,6 +242,13 @@ where
             current = self.ancestors.pop()?;
         }
     }
+}
+
+impl<T, Func> FusedIterator for SelectionIteratorMut<'_, T, Func>
+where
+    T: RTreeObject,
+    Func: SelectionFunction<T>,
+{
 }
 
 /// Internal iteration variant of [`SelectionIteratorMut`]
